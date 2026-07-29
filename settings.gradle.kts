@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "1by1"
+rootProject.name = "1video"
 include(":app")

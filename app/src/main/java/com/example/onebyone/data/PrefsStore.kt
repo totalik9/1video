@@ -37,9 +37,15 @@ class PrefsStore(ctx: Context) {
         }
     }
 
+    /** True if the player should crop-to-fill the panel instead of letterbox. */
+    var fillScreen: Boolean
+        get() = sp.getBoolean(KEY_FILL_SCREEN, false)
+        set(value) { sp.edit().putBoolean(KEY_FILL_SCREEN, value).apply() }
+
     private companion object {
         const val PREFS_NAME = "onebyone_prefs"
         const val KEY_TREE_URI = "tree_uri"
         const val KEY_FOLDER_NAME = "folder_name"
+        const val KEY_FILL_SCREEN = "fill_screen"
     }
 }

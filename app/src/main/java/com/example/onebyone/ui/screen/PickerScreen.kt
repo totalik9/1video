@@ -63,7 +63,7 @@ fun PickerScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri -> if (uri != null) onPickFolder(uri) }
 
-    val title = savedFolderName ?: "1by1"
+    val title = savedFolderName ?: "1video"
     val subtitle = if (currentSource == null) {
         "No folder picked yet"
     } else {

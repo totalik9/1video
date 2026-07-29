@@ -1,11 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  1video launcher icon — foreground layer.
+  Metro / Windows Phone tile aesthetic: solid color blocks, no
+  gradients, sharp edges, a single bold accent. The launcher
+  applies its own mask (circle, squircle, teardrop, ...) so the
+  foreground is drawn inside the inner safe zone of an adaptive
+  icon. 108x108 viewport; safe content roughly 18..90 on both axes.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Simple "play" triangle inside a circle. Adaptive icons reserve the inner 66dp; centered here. -->
+
+    <!-- "1" — built from three solid rectangles, no antialiased curves. -->
+
+    <!-- Flag (top-left diagonal). -->
     <path
-        android:fillColor="#FFB74D"
-        android:pathData="M54,28 L54,80 L80,54 Z" />
+        android:fillColor="#0078D4"
+        android:pathData="M28,34 L28,46 L46,46 L46,38 Z" />
+
+    <!-- Stem. -->
+    <path
+        android:fillColor="#0078D4"
+        android:pathData="M40,38 L48,38 L48,82 L40,82 Z" />
+
+    <!-- Base / serif. -->
+    <path
+        android:fillColor="#0078D4"
+        android:pathData="M28,76 L60,76 L60,82 L28,82 Z" />
+
+    <!-- Play triangle to the right of the digit. -->
+    <path
+        android:fillColor="#0078D4"
+        android:pathData="M66,42 L66,78 L88,60 Z" />
 </vector>

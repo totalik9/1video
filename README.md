@@ -1,11 +1,12 @@
-# 1by1
+# 1video
 
 A minimalistic Android video folder-player. Pick a folder, the app remembers it,
 plays the videos inside sequentially, and resumes where you left off.
 
-Modeled after the original [mpesch3.de/1by1-android.html](https://mpesch3.de/1by1-android.html)
-directory-player idea, but scoped to **video only** and built on modern
-AndroidX (Media3 / ExoPlayer + Jetpack Compose).
+Inspired by the [mpesch 1by1 directory-player](https://mpesch3.de/1by1-android.html)
+concept (folder-based sequential playback of media files), but scoped to
+**video only** and built on modern AndroidX (Media3 / ExoPlayer + Jetpack
+Compose).
 
 ## Features
 

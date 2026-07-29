@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.CropLandscape
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -48,6 +51,7 @@ import androidx.media3.common.Player
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.onebyone.data.PlaybackSource
+import com.example.onebyone.data.PrefsStore
 import com.example.onebyone.data.ResumeStore
 import com.example.onebyone.ui.LocalMediaController
 
@@ -73,6 +77,7 @@ fun PlayerScreen(
     val context = LocalContext.current
     val controller = LocalMediaController.current
     val resumeStore = remember { ResumeStore(context) }
+    val prefsStore = remember { PrefsStore(context) }
 
     // State mirrored from the controller for the overlay.
     var isPlaying by remember { mutableStateOf(controller?.isPlaying == true) }
@@ -85,6 +90,24 @@ fun PlayerScreen(
 
     // Whether we've already shown the resume prompt for the current item.
     var resumePromptShown by remember { mutableStateOf(false) }
+
+    // Fill-screen toggle (FIT = letterbox, FILL = crop-to-fit). Persisted across
+    // launches via PrefsStore.
+    var fillScreen by remember { mutableStateOf(prefsStore.fillScreen) }
+
+    // Reference to the PlayerView so we can update its resizeMode when the
+    // fill-screen toggle flips.
+    var playerView by remember { mutableStateOf<PlayerView?>(null) }
+
+    // Apply fillScreen -> PlayerView.resizeMode and persist the choice.
+    LaunchedEffect(fillScreen, playerView) {
+        playerView?.resizeMode = if (fillScreen) {
+            AspectRatioFrameLayout.RESIZE_MODE_FILL
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        prefsStore.fillScreen = fillScreen
+    }
 
     // Hide system bars and let the content extend behind them.
     DisposableEffect(context) {
@@ -197,8 +220,13 @@ fun PlayerScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     useController = true // Media3's transport controls (seek bar, lock, etc.)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    resizeMode = if (fillScreen) {
+                        AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
                     setShowSubtitleButton(false)
+                    playerView = this
                 }
             },
             update = { view -> view.player = controller }
@@ -206,13 +234,14 @@ fun PlayerScreen(
 
         // ---- Custom overlays ----
 
-        // MM:SS / MM:SS readout, top-center.
-        Box(
+        // MM:SS / MM:SS readout + fill-screen toggle, top-center.
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(top = 24.dp),
-            contentAlignment = Alignment.TopCenter
+                .padding(top = 24.dp, start = 24.dp, end = 24.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "${formatMs(positionMs)} / ${formatMs(durationMs)}",
@@ -224,6 +253,21 @@ fun PlayerScreen(
                     .background(Color.Black.copy(alpha = 0.45f), shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             )
+            Spacer(modifier = Modifier.padding(start = 12.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable { fillScreen = !fillScreen }
+                    .padding(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (fillScreen) Icons.Filled.AspectRatio else Icons.Filled.CropLandscape,
+                    contentDescription = if (fillScreen) "Switch to fit (letterbox)" else "Switch to fill (crop)",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
 
         // Center play/pause button.
