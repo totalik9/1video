@@ -10,8 +10,9 @@ Compose).
 
 ## Features
 
-- **Folder-based playback.** Pick any folder via the system file picker
-  (SAF); the app plays every video in it, alphabetically, then stops.
+- **Folder-based playback.** Scan `Downloads`, `Movies`, and `Documents`
+  for all folders containing playable videos, or pick any folder manually
+  via SAF; the app plays every video in it in natural order, then stops.
 - **Video-only.** Audio files and sidecar files (`.srt`, `.txt`, etc.) are
   filtered out of the listing.
 - **Free codecs.** Plays whatever Media3's default extractors cover:
@@ -53,10 +54,11 @@ Strictly minimal, no broad storage access:
 | `POST_NOTIFICATIONS`                        | Android 13+ runtime prompt so the media notification  |
 |                                             | actually shows.                                       |
 | `WAKE_LOCK`                                 | Keep playback going with the screen off.              |
+| `READ_MEDIA_VIDEO`                          | Optional runtime prompt used only when scanning       |
+|                                             | `Downloads`, `Movies`, and `Documents` for folders.   |
 
-No `READ_MEDIA_VIDEO` / `READ_EXTERNAL_STORAGE`. Folder access is
-exclusively through SAF, which is granted per-tree by the user and
-persisted with `takePersistableUriPermission`.
+Manual folder picking via SAF (`ACTION_OPEN_DOCUMENT_TREE`) still works
+without granting `READ_MEDIA_VIDEO`.
 
 The system "Use this folder" sheet inside the SAF picker is part of
 Android's scoped-storage model and cannot be removed.

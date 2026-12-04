@@ -13,12 +13,13 @@
     <!-- Android 14+: typed foreground service permissions. We declared the
          service as foregroundServiceType="mediaPlayback" so this is required. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <!--
-        Storage access is exclusively via SAF (ACTION_OPEN_DOCUMENT_TREE), which
-        does NOT need READ_MEDIA_VIDEO / READ_EXTERNAL_STORAGE — the user grants
-        per-tree access in the system file picker, and we hold it via
-        takePersistableUriPermission. So no broad storage permissions here.
-    -->
+    <!-- Optional runtime permission used only when the user taps
+         "Scan media folders" to discover playable video folders in
+         Downloads, Movies, and Documents via MediaStore. Manual SAF
+         folder picking works without this permission. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- Android 14+ partial access support for Selected Photos/Videos -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <application
         android:allowBackup="true"

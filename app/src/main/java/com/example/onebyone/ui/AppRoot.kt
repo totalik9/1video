@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -27,8 +29,12 @@ import androidx.navigation.compose.rememberNavController
 import com.example.onebyone.data.PlaybackSource
 import com.example.onebyone.data.PrefsStore
 import com.example.onebyone.data.ResumeStore
+import com.example.onebyone.data.ScannedFolder
+import com.example.onebyone.data.ScannedFoldersStore
 import com.example.onebyone.data.VideoItem
 import com.example.onebyone.data.VideoListResult
+import com.example.onebyone.data.hasVideoReadPermission
+import com.example.onebyone.data.scanMediaFolders
 import com.example.onebyone.ui.screen.PickerScreen
 import com.example.onebyone.ui.screen.PlayerScreen
 import kotlinx.coroutines.Dispatchers
@@ -48,8 +54,9 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { PrefsStore(context) }
     val resumeStore = remember(context) { ResumeStore(context) }
+    val scannedStore = remember(context) { ScannedFoldersStore(context) }
 
-    var source by remember { mutableStateOf(prefs.savedTreeUri()?.let(::PlaybackSource)) }
+    var source by remember { mutableStateOf(prefs.savedSource()) }
     var folderName by remember { mutableStateOf(prefs.savedFolderName()) }
     var items by remember { mutableStateOf(emptyList<VideoItem>()) }
     var resumePositions by remember { mutableStateOf<Map<Uri, Long>>(emptyMap()) }
@@ -57,8 +64,68 @@ fun AppRoot() {
     var permissionLost by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
+    // MediaStore folder scan state (Downloads, Movies, Documents), cached in filesDir.
+    var showingScanView by remember { mutableStateOf(false) }
+    var isScanning by remember { mutableStateOf(false) }
+    var hasScanned by remember { mutableStateOf(false) }
+    var scanPermissionDenied by remember { mutableStateOf(false) }
+    var scannedFolders by remember { mutableStateOf(emptyList<ScannedFolder>()) }
+
+    // Load previously cached org-chart scan data from the app folder on startup.
+    LaunchedEffect(Unit) {
+        val cached = withContext(Dispatchers.IO) { scannedStore.load() }
+        if (cached != null && cached.folders.isNotEmpty()) {
+            scannedFolders = cached.folders
+            hasScanned = true
+        }
+    }
+
     val backStackEntry by nav.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    fun runFolderScan() {
+        scanPermissionDenied = false
+        isScanning = true
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val scanned = scanMediaFolders(context)
+                scannedStore.save(scanned)
+                scanned
+            }
+            scannedFolders = found
+            hasScanned = true
+            isScanning = false
+        }
+    }
+
+    val videoPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (hasVideoReadPermission(context)) {
+            runFolderScan()
+        } else {
+            scanPermissionDenied = true
+            isScanning = false
+        }
+    }
+
+    fun triggerScanFolders() {
+        if (source != null) showingScanView = true
+        if (hasVideoReadPermission(context)) {
+            runFolderScan()
+        } else {
+            scanPermissionDenied = false
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                arrayOf(
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                )
+            } else {
+                arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            videoPermLauncher.launch(perms)
+        }
+    }
 
     // Re-list off the main thread whenever the folder changes, refresh is tapped,
     // or the user returns to the picker.
@@ -82,7 +149,7 @@ fun AppRoot() {
                 items = result.items
                 resumePositions = withContext(Dispatchers.IO) {
                     result.items.associate { item ->
-                        item.uri to resumeStore.savedPositionMs(currentSource.treeUri, item.uri)
+                        item.uri to resumeStore.savedPositionMs(currentSource.storageKey, item.uri)
                     }
                 }
             }
@@ -116,14 +183,15 @@ fun AppRoot() {
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val newSource = PlaybackSource(uri)
+                val newSource = PlaybackSource.SafTree(uri)
                 val name = withContext(Dispatchers.IO) {
                     val resolved = newSource.displayName(context)
-                    prefs.saveFolder(context, uri, resolved)
+                    prefs.saveSafFolder(context, uri, resolved)
                     resolved
                 }
                 folderName = name
                 permissionLost = false
+                showingScanView = false
                 source = newSource
             }
         }
@@ -144,7 +212,7 @@ fun AppRoot() {
                 )
                 .build()
         }
-        val savedPos = resumeStore.savedPositionMs(currentSource.treeUri, items[startIndex].uri)
+        val savedPos = resumeStore.savedPositionMs(currentSource.storageKey, items[startIndex].uri)
         c.setMediaItems(mediaItems, startIndex, 0L)
         c.prepare()
         // If this video has a saved resume point, hold playback so the user sees
@@ -155,6 +223,11 @@ fun AppRoot() {
 
     NavHost(navController = nav, startDestination = Routes.PICKER) {
         composable(Routes.PICKER) {
+            // Pressing Back from the folder scanner returns to the active folder if one is open.
+            BackHandler(enabled = showingScanView && source != null) {
+                showingScanView = false
+            }
+
             PickerScreen(
                 items = items,
                 resumePositions = resumePositions,
@@ -162,13 +235,36 @@ fun AppRoot() {
                 savedFolderName = folderName,
                 isLoading = isLoading,
                 permissionLost = permissionLost,
+                showingScanView = showingScanView,
+                isScanning = isScanning,
+                hasScanned = hasScanned,
+                scanPermissionDenied = scanPermissionDenied,
+                scannedFolders = scannedFolders,
+                onOpenScanView = {
+                    showingScanView = true
+                    if (!hasScanned) triggerScanFolders()
+                },
+                onScanFolders = { triggerScanFolders() },
+                onSelectScannedFolder = { folder ->
+                    prefs.saveMediaFolder(context, folder.relativePath, folder.displayName)
+                    folderName = folder.displayName
+                    permissionLost = false
+                    showingScanView = false
+                    source = PlaybackSource.MediaFolder(folder.relativePath, folder.displayName)
+                },
                 onPickFolder = {
                     pickFolderLauncher.launch(source?.rootDocumentUri())
                 },
                 onChangeFolder = {
                     pickFolderLauncher.launch(source?.rootDocumentUri())
                 },
-                onRefresh = { refreshTick++ },
+                onRefresh = {
+                    if (showingScanView || source == null) {
+                        triggerScanFolders()
+                    } else {
+                        refreshTick++
+                    }
+                },
                 onPlayIndex = { index -> startPlayback(index) },
                 onPlayAll = { startPlayback(0) }
             )
@@ -186,7 +282,7 @@ fun AppRoot() {
             }
             PlayerScreen(
                 onBack = { nav.popBackStack() },
-                folderTreeUri = source?.treeUri
+                folderTreeUri = source?.storageKey
             )
         }
     }
