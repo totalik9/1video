@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.onebyone"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.0"
     }
 
     buildTypes {
@@ -21,7 +21,12 @@ android {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Sign RC/sideload release builds with the local debug keystore when no
+            // release keystore is configured, so the APK installs directly on Android.
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 
@@ -49,7 +54,6 @@ dependencies {
     // Core / lifecycle
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
 
     // Compose BOM
@@ -59,25 +63,16 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.material:material-icons-core")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // Media3 (ExoPlayer) — ExoPlayer + UI + session + extractors.
-    // media3-extractor is the single artifact that ships MP4/MKV/WebM/OGG/TS/FLV/WAV/AAC/MP3
-    // container extractors, which is exactly the "free codecs" set.
+    // Media3 (ExoPlayer) — ExoPlayer + UI + session (media3-extractor is pulled transitively).
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-common:$media3")
-    implementation("androidx.media3:media3-extractor:$media3")
-    // Note: per-container extractors are NOT separate artifacts in Media3 1.4.x —
-    // they're consolidated inside media3-extractor. The misleading `-extractor-mp4`
-    // style artifact names are from older (pre-1.0) versions.
 
     // Compose Navigation
     implementation("androidx.navigation:navigation-compose:2.8.4")
-
-    // DocumentFile for SAF tree enumeration
-    implementation("androidx.documentfile:documentfile:1.0.1")
 }

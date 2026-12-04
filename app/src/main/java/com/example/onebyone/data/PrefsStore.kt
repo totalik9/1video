@@ -1,6 +1,7 @@
 package com.example.onebyone.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.core.content.edit
 
@@ -18,12 +19,23 @@ class PrefsStore(ctx: Context) {
     fun savedFolderName(): String? = sp.getString(KEY_FOLDER_NAME, null)
 
     fun saveFolder(ctx: Context, treeUri: Uri, displayName: String) {
+        val oldUri = savedTreeUri()
         // Persist read access across reboots so the user only sees the SAF
         // "Use this folder" dialog ONCE.
-        ctx.contentResolver.takePersistableUriPermission(
-            treeUri,
-            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-        )
+        runCatching {
+            ctx.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        if (oldUri != null && oldUri != treeUri) {
+            runCatching {
+                ctx.contentResolver.releasePersistableUriPermission(
+                    oldUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
         sp.edit {
             putString(KEY_TREE_URI, treeUri.toString())
             putString(KEY_FOLDER_NAME, displayName)
@@ -31,6 +43,14 @@ class PrefsStore(ctx: Context) {
     }
 
     fun clearFolder(ctx: Context) {
+        savedTreeUri()?.let { oldUri ->
+            runCatching {
+                ctx.contentResolver.releasePersistableUriPermission(
+                    oldUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
         sp.edit {
             remove(KEY_TREE_URI)
             remove(KEY_FOLDER_NAME)
@@ -40,7 +60,7 @@ class PrefsStore(ctx: Context) {
     /** True if the player should crop-to-fill the panel instead of letterbox. */
     var fillScreen: Boolean
         get() = sp.getBoolean(KEY_FILL_SCREEN, false)
-        set(value) { sp.edit().putBoolean(KEY_FILL_SCREEN, value).apply() }
+        set(value) { sp.edit { putBoolean(KEY_FILL_SCREEN, value) } }
 
     private companion object {
         const val PREFS_NAME = "onebyone_prefs"

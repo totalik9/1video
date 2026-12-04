@@ -26,9 +26,8 @@ Compose).
   to landscape, hides the status and navigation bars, extends content
   into the display cutout, and letterboxes 16:9 / 4:3 video inside the
   panel. Pressing back restores portrait and the picker.
-- **MM:SS / MM:SS overlay** at the top of the player.
-- **Custom pause button** (bottom-left while playing) that captures the
-  timestamp at the moment you tap it.
+- **MM:SS / MM:SS overlay** at the top of the player (auto-hides 7 seconds after playback starts; reappears on pause).
+- **Bottom-right fill-screen toggle** (crop-to-fill vs letterbox) and **bottom-left quick-pause button** while playing.
 
 ## Stack
 
@@ -54,7 +53,6 @@ Strictly minimal, no broad storage access:
 | `POST_NOTIFICATIONS`                        | Android 13+ runtime prompt so the media notification  |
 |                                             | actually shows.                                       |
 | `WAKE_LOCK`                                 | Keep playback going with the screen off.              |
-| `BLUETOOTH_CONNECT`                         | Bluetooth media-button support.                       |
 
 No `READ_MEDIA_VIDEO` / `READ_EXTERNAL_STORAGE`. Folder access is
 exclusively through SAF, which is granted per-tree by the user and
@@ -98,7 +96,7 @@ On Windows bash, set `JAVA_HOME` to a Windows-style path or `gradlew.bat`
 refuses to start:
 
 ```bash
-export JAVA_HOME="C:\\tools\\jdk-17.0.19+10"
+export JAVA_HOME="C:\\tools\\jdk-17.0.2"
 export PATH="$JAVA_HOME/bin:$PATH"
 ./gradlew.bat :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk

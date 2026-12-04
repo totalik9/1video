@@ -1,29 +1,39 @@
 package com.example.onebyone.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.os.Build
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.onebyone.data.PlaybackSource
 import com.example.onebyone.data.PrefsStore
+import com.example.onebyone.data.ResumeStore
 import com.example.onebyone.data.VideoItem
-import com.example.onebyone.ui.screen.PlayerScreen
+import com.example.onebyone.data.VideoListResult
 import com.example.onebyone.ui.screen.PickerScreen
+import com.example.onebyone.ui.screen.PlayerScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object Routes {
     const val PICKER = "picker"
@@ -36,99 +46,142 @@ fun AppRoot() {
     val context = LocalContext.current
     val controller = LocalMediaController.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { PrefsStore(context) }
+    val prefs = remember(context) { PrefsStore(context) }
+    val resumeStore = remember(context) { ResumeStore(context) }
 
-    // Source is null until the user picks a folder for the first time.
-    var source by remember { mutableStateOf<PlaybackSource?>(null) }
+    var source by remember { mutableStateOf(prefs.savedTreeUri()?.let(::PlaybackSource)) }
+    var folderName by remember { mutableStateOf(prefs.savedFolderName()) }
     var items by remember { mutableStateOf(emptyList<VideoItem>()) }
+    var resumePositions by remember { mutableStateOf<Map<Uri, Long>>(emptyMap()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var permissionLost by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableIntStateOf(0) }
 
-    // On first composition, restore the persisted tree URI (if any) so the user
-    // doesn't have to re-pick every launch.
-    LaunchedEffect(Unit) {
-        prefs.savedTreeUri()?.let { uri ->
-            source = PlaybackSource(uri)
+    val backStackEntry by nav.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+
+    // Re-list off the main thread whenever the folder changes, refresh is tapped,
+    // or the user returns to the picker.
+    LaunchedEffect(source, currentRoute, refreshTick) {
+        if (currentRoute != null && currentRoute != Routes.PICKER) return@LaunchedEffect
+        val currentSource = source
+        if (currentSource == null) {
+            items = emptyList()
+            resumePositions = emptyMap()
+            permissionLost = false
+            isLoading = false
+            return@LaunchedEffect
         }
-    }
-
-    // Re-list whenever the source or the picker route changes.
-    LaunchedEffect(source, nav.currentBackStackEntry?.destination?.route) {
-        items = source?.listVideos(context).orEmpty()
+        isLoading = true
+        val result = withContext(Dispatchers.IO) {
+            currentSource.listVideos(context)
+        }
+        when (result) {
+            is VideoListResult.Success -> {
+                permissionLost = false
+                items = result.items
+                resumePositions = withContext(Dispatchers.IO) {
+                    result.items.associate { item ->
+                        item.uri to resumeStore.savedPositionMs(currentSource.treeUri, item.uri)
+                    }
+                }
+            }
+            VideoListResult.AccessLost -> {
+                permissionLost = true
+                items = emptyList()
+                resumePositions = emptyMap()
+            }
+        }
+        isLoading = false
     }
 
     // One-time runtime permission for POST_NOTIFICATIONS on Android 13+ so the
-    // media playback notification actually appears. The system dialog is
-    // shown once; the user can also be sent to settings if they deny.
+    // media playback notification appears.
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* result ignored — playback still works without it, just no notification */ }
+    ) { /* playback still works without notifications */ }
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // SAF folder picker — only updates prefs/source when the user actually selects
+    // a folder, so canceling preserves the existing folder.
+    val pickFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val newSource = PlaybackSource(uri)
+                val name = withContext(Dispatchers.IO) {
+                    val resolved = newSource.displayName(context)
+                    prefs.saveFolder(context, uri, resolved)
+                    resolved
+                }
+                folderName = name
+                permissionLost = false
+                source = newSource
             }
         }
+    }
+
+    fun startPlayback(startIndex: Int) {
+        val c = controller ?: return
+        val currentSource = source ?: return
+        if (items.isEmpty() || startIndex !in items.indices) return
+
+        val mediaItems = items.map { item ->
+            MediaItem.Builder()
+                .setUri(item.uri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(item.displayName.substringBeforeLast('.'))
+                        .build()
+                )
+                .build()
+        }
+        val savedPos = resumeStore.savedPositionMs(currentSource.treeUri, items[startIndex].uri)
+        c.setMediaItems(mediaItems, startIndex, 0L)
+        c.prepare()
+        // If this video has a saved resume point, hold playback so the user sees
+        // the Resume / Start over prompt without the video playing underneath it.
+        c.playWhenReady = savedPos <= ResumeStore.RESUME_THRESHOLD_MS
+        nav.navigate(Routes.PLAYER)
     }
 
     NavHost(navController = nav, startDestination = Routes.PICKER) {
         composable(Routes.PICKER) {
             PickerScreen(
                 items = items,
+                resumePositions = resumePositions,
                 currentSource = source,
-                savedFolderName = prefs.savedFolderName(),
-                onPickFolder = { treeUri ->
-                    val newSource = PlaybackSource(treeUri)
-                    val name = newSource.displayName(context)
-                    prefs.saveFolder(context, treeUri, name)
-                    source = newSource
+                savedFolderName = folderName,
+                isLoading = isLoading,
+                permissionLost = permissionLost,
+                onPickFolder = {
+                    pickFolderLauncher.launch(source?.rootDocumentUri())
                 },
                 onChangeFolder = {
-                    prefs.clearFolder(context)
-                    source = null
+                    pickFolderLauncher.launch(source?.rootDocumentUri())
                 },
-                onPlayIndex = { index ->
-                    scope.launch {
-                        controller?.let { c ->
-                            c.setMediaItems(items.map { androidx.media3.common.MediaItem.fromUri(it.uri) })
-                            c.seekTo(index, 0L)
-                            c.prepare()
-                            c.play()
-                        }
-                        nav.navigate(Routes.PLAYER)
-                    }
-                },
-                onPlayAll = {
-                    scope.launch {
-                        controller?.let { c ->
-                            c.setMediaItems(items.map { androidx.media3.common.MediaItem.fromUri(it.uri) })
-                            c.prepare()
-                            c.play()
-                            nav.navigate(Routes.PLAYER)
-                        }
-                    }
-                }
+                onRefresh = { refreshTick++ },
+                onPlayIndex = { index -> startPlayback(index) },
+                onPlayAll = { startPlayback(0) }
             )
         }
 
         composable(Routes.PLAYER) {
             // Lock to landscape while the player is visible so the video gets the
             // full panel and isn't letterboxed into a portrait window.
-            val activity = (context as? android.app.Activity)
+            val activity = context as? Activity
             DisposableEffect(Unit) {
-                val prev = activity?.requestedOrientation
-                activity?.requestedOrientation =
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 onDispose {
-                    // Restore portrait explicitly. UNSPECIFIED alone leaves the
-                    // device in the last physical rotation, which (if the user
-                    // has auto-rotate disabled) keeps the picker in landscape.
-                    activity?.requestedOrientation =
-                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    // Drop the cached "previous" so a subsequent back-navigation
-                    // doesn't accidentally flip back to a stale value.
-                    @Suppress("UNUSED_VARIABLE") val _ignore = prev
+                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 }
             }
             PlayerScreen(
