@@ -25,10 +25,11 @@ Compose).
   than 5 seconds of it, you get a "Resume from MM:SS / Start over" choice.
 - **Landscape fullscreen player.** Tapping a video rotates the activity
   to landscape, hides the status and navigation bars, extends content
-  into the display cutout, and letterboxes 16:9 / 4:3 video inside the
-  panel. Pressing back restores portrait and the picker.
+  into the display cutout, keeps the screen awake while playing, and
+  letterboxes 16:9 / 4:3 video inside the panel. Pressing back restores
+  portrait and the picker.
 - **MM:SS / MM:SS overlay** at the top of the player (auto-hides 7 seconds after playback starts; reappears on pause).
-- **Bottom-right fill-screen toggle** (crop-to-fill vs letterbox) and **bottom-left quick-pause button** while playing.
+- **Bottom-right fill-screen toggle** (crop-to-fill vs letterbox; auto-hides 7 seconds after playback starts and reappears on pause or when controls are shown) and **bottom-left quick-pause button** while playing.
 
 ## Stack
 

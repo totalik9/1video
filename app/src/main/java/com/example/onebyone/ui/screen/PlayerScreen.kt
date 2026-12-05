@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +80,7 @@ fun PlayerScreen(
     val prefsStore = remember(context) { PrefsStore(context) }
 
     var isPlaying by remember { mutableStateOf(controller?.isPlaying == true) }
+    var keepScreenOn by remember { mutableStateOf(controller.shouldKeepScreenOn()) }
     var positionMs by remember { mutableLongStateOf(controller?.currentPosition?.coerceAtLeast(0L) ?: 0L) }
     var durationMs by remember { mutableLongStateOf(controller?.duration?.coerceAtLeast(0L) ?: 0L) }
     var currentVideoUri by remember { mutableStateOf(controller?.currentMediaItem?.localConfiguration?.uri) }
@@ -96,7 +98,7 @@ fun PlayerScreen(
     val showResumePrompt = pendingResumeMs > ResumeStore.RESUME_THRESHOLD_MS
 
     // Sync custom overlays with Media3's built-in controller visibility.
-    var controllerVisible by remember { mutableStateOf(true) }
+    var controllerVisible by remember { mutableStateOf(false) }
 
     // Show the top MM:SS / MM:SS readout on start/pause, then hide it
     // 7 seconds after the video starts playing.
@@ -108,6 +110,20 @@ fun PlayerScreen(
             showTimeOverlay = false
         } else {
             showTimeOverlay = true
+        }
+    }
+
+    // Show the bottom-right fill-screen toggle on start/pause (and after tapping it),
+    // then hide it 7 seconds after playback starts.
+    var showFillToggle by remember { mutableStateOf(true) }
+    var fillToggleInteractionTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isPlaying, currentVideoUri, fillToggleInteractionTick) {
+        if (isPlaying) {
+            showFillToggle = true
+            delay(7_000L)
+            showFillToggle = false
+        } else {
+            showFillToggle = true
         }
     }
 
@@ -186,6 +202,20 @@ fun PlayerScreen(
         }
     }
 
+    // Keep the screen awake while playback is active; restore normal device screen
+    // timeout when paused, ended, or leaving the player.
+    DisposableEffect(context, keepScreenOn) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     // Save progress if the user backgrounds the app (Home / recents).
     DisposableEffect(lifecycleOwner, saveCurrentPosition) {
         val observer = LifecycleEventObserver { _, event ->
@@ -202,7 +232,12 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                keepScreenOn = controller.shouldKeepScreenOn()
                 if (!playing) saveCurrentPosition()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                keepScreenOn = controller.shouldKeepScreenOn()
             }
 
             override fun onPositionDiscontinuity(
@@ -243,6 +278,7 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                keepScreenOn = controller.shouldKeepScreenOn()
                 when (state) {
                     Player.STATE_READY -> {
                         controller?.let { c ->
@@ -261,6 +297,8 @@ fun PlayerScreen(
             }
         }
         controller?.addListener(listener)
+        isPlaying = controller?.isPlaying == true
+        keepScreenOn = controller.shouldKeepScreenOn()
         onDispose {
             saveCurrentPosition()
             controller?.removeListener(listener)
@@ -303,6 +341,7 @@ fun PlayerScreen(
                             controllerVisible = (visibility == View.VISIBLE)
                         }
                     )
+                    controllerVisible = isControllerFullyVisible
                     playerView = this
                 }
             },
@@ -394,8 +433,9 @@ fun PlayerScreen(
             }
         }
 
-        // Bottom-right enlarge / fit toggle button (lifts above Media3's seek bar when visible).
-        if (!showResumePrompt) {
+        // Bottom-right enlarge / fit toggle button — hides 7 seconds after playback starts;
+        // reappears on pause or while Media3 controls are visible (lifted above the seek bar).
+        if (!showResumePrompt && (showFillToggle || controllerVisible)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -405,7 +445,10 @@ fun PlayerScreen(
                     )
                     .size(56.dp)
                     .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable { fillScreen = !fillScreen },
+                    .clickable {
+                        fillScreen = !fillScreen
+                        fillToggleInteractionTick++
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -417,6 +460,11 @@ fun PlayerScreen(
             }
         }
     }
+}
+
+private fun Player?.shouldKeepScreenOn(): Boolean {
+    if (this == null) return false
+    return isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)
 }
 
 /** Format milliseconds as M:SS (or H:MM:SS if over an hour). */

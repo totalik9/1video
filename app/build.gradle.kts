@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.onebyone"
         minSdk = 33
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
     }
 
     buildTypes {
