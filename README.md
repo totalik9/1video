@@ -19,17 +19,27 @@ Compose).
   - Containers: MP4, MKV, WebM, OGG, TS, M2TS, FLV, MPG, WAV
   - Video:     H.264, H.265 (HEVC), AV1, VP8, VP9
   - Audio:     AAC, MP3, Opus, Vorbis, FLAC
-- **Persists across launches.** The picked folder and the playback
-  position of each video are remembered.
-- **Resume from MM:SS.** On re-opening a video, if you've watched more
-  than 5 seconds of it, you get a "Resume from MM:SS / Start over" choice.
-- **Landscape fullscreen player.** Tapping a video rotates the activity
-  to landscape, hides the status and navigation bars, extends content
-  into the display cutout, keeps the screen awake while playing, and
-  letterboxes 16:9 / 4:3 video inside the panel. Pressing back restores
-  portrait and the picker.
-- **MM:SS / MM:SS overlay** at the top of the player (auto-hides 7 seconds after playback starts; reappears on pause).
-- **Bottom-right fill-screen toggle** (crop-to-fill vs letterbox; auto-hides 7 seconds after playback starts and reappears on pause or when controls are shown) and **bottom-left quick-pause button** while playing (auto-hides 7 seconds after playback starts).
+- **Persists across launches.** The picked folder, per-video playback
+  position, watched checkmarks, last-played video (**Continue** button),
+  playback speed, sort order, repeat/shuffle, and fill-screen preference
+  are remembered.
+- **Resume from MM:SS & progress bars.** Rows show duration, file size,
+  watched checkmarks, and inline resume progress bars. Re-opening a
+  partially watched video (>5s) prompts "Resume from MM:SS / Start over".
+- **Smart fullscreen player.** Auto-rotates to landscape for horizontal
+  videos and portrait for vertical videos (with a manual rotate toggle),
+  hides system bars, extends into the display cutout, keeps the screen
+  awake while playing, and supports **Picture-in-Picture (PiP)**.
+- **Auto-hide overlays & gestures.** Top title + `MM:SS / MM:SS`,
+  bottom-left quick-pause button, and bottom-right fill-screen toggle
+  auto-hide 7 seconds after playback starts. Double-tap left/right to
+  seek ±10s, swipe vertically on left/right edges for brightness/volume,
+  and tap the speed chip (`0.5x`–`2x`) or CC button (embedded + sidecar
+  `.srt`/`.vtt` subtitles) when controls are visible.
+- **Search, sort, and Open With.** Filter videos or folders inline, sort
+  by Name / Duration / Size / Unwatched, collapse org-chart branches,
+  toggle Repeat/Shuffle, and launch videos directly via Android's
+  **Open with 1video** (`ACTION_VIEW`).
 
 ## Stack
 
@@ -130,10 +140,8 @@ End-to-end checks performed:
 
 ## Known limitations / next steps
 
-- No shuffle / repeat toggle. Playback stops at the end of the last
-  video (default ExoPlayer behavior). One line to change:
-  `controller.repeatMode = Player.REPEAT_MODE_ALL`.
-- No picture-in-picture.
 - Resume granularity is per-video; the timestamp advances one position
   per pause, not on every tick (which keeps SharedPreferences light and
   avoids fighting Media3's own resume on rebuffer).
+- Release APKs are currently signed with the debug keystore until a
+  dedicated release signing keystore is configured.

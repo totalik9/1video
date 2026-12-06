@@ -8,3 +8,6 @@ import androidx.media3.session.MediaController
  * Null while the controller is still binding in MainActivity.
  */
 val LocalMediaController = compositionLocalOf<MediaController?> { null }
+
+/** True while MainActivity is currently displayed in Picture-in-Picture mode. */
+val LocalIsInPipMode = compositionLocalOf { false }

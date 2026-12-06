@@ -23,12 +23,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,41 +46,48 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
 import com.example.onebyone.data.FolderChartNode
 import com.example.onebyone.data.PlaybackSource
 import com.example.onebyone.data.ResumeStore
 import com.example.onebyone.data.ScannedFolder
 import com.example.onebyone.data.VideoItem
+import com.example.onebyone.data.VideoProgress
+import com.example.onebyone.data.VideoSortOrder
 import com.example.onebyone.data.buildFolderOrgChart
+import com.example.onebyone.data.compareNatural
 import com.example.onebyone.data.toHumanSize
 import com.example.onebyone.ui.AppIcons
 import java.util.Locale
 
 /**
  * Top-level screen:
- *   - Initial start (no folder selected yet): lets the user scan Downloads,
- *     Movies, and Documents for playable video folders, or pick any folder
- *     manually via SAF.
- *   - Organizational flow chart: displays discovered playable folders in a
- *     connected tree hierarchy with video count, total duration, and average
- *     duration per folder.
- *   - Active folder: lists videos with resume badges, Play all, Refresh,
- *     Scan media folders, and manual folder picker actions.
+ *   - Initial start / organizational flow chart: scans Downloads, Movies, and
+ *     Documents into a searchable, collapsible Metro tree hierarchy.
+ *   - Active folder: searchable, sortable video list with Continue watching,
+ *     watched badges, durations, progress bars, repeat/shuffle toggles, and
+ *     manual SAF folder picking.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PickerScreen(
     items: List<VideoItem>,
-    resumePositions: Map<Uri, Long>,
+    progressMap: Map<Uri, VideoProgress>,
+    lastPlayedUri: Uri?,
     currentSource: PlaybackSource?,
     savedFolderName: String?,
     isLoading: Boolean,
@@ -84,17 +97,103 @@ fun PickerScreen(
     hasScanned: Boolean,
     scanPermissionDenied: Boolean,
     scannedFolders: List<ScannedFolder>,
+    sortOrder: VideoSortOrder,
+    repeatMode: Int,
+    shuffleEnabled: Boolean,
+    onSortOrderChange: (VideoSortOrder) -> Unit,
+    onToggleRepeat: () -> Unit,
+    onToggleShuffle: () -> Unit,
     onOpenScanView: () -> Unit,
     onScanFolders: () -> Unit,
     onSelectScannedFolder: (ScannedFolder) -> Unit,
     onPickFolder: () -> Unit,
     onChangeFolder: () -> Unit,
     onRefresh: () -> Unit,
-    onPlayIndex: (Int) -> Unit,
-    onPlayAll: () -> Unit,
+    onPlayVideo: (VideoItem, List<VideoItem>) -> Unit,
+    onPlayAll: (List<VideoItem>) -> Unit,
 ) {
     val inScanMode = currentSource == null || showingScanView
-    val chartNodes = remember(scannedFolders) { buildFolderOrgChart(scannedFolders) }
+
+    // Search & collapse state for org-chart view.
+    var folderQuery by remember { mutableStateOf("") }
+    var collapsedNodeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val filteredScannedFolders = remember(scannedFolders, folderQuery) {
+        val q = folderQuery.trim()
+        if (q.isEmpty()) scannedFolders
+        else scannedFolders.filter {
+            it.displayPath.contains(q, ignoreCase = true) ||
+                it.displayName.contains(q, ignoreCase = true)
+        }
+    }
+    val allChartNodes = remember(filteredScannedFolders) {
+        buildFolderOrgChart(filteredScannedFolders)
+    }
+    val visibleChartNodes = remember(allChartNodes, collapsedNodeIds, folderQuery) {
+        if (folderQuery.isNotBlank() || collapsedNodeIds.isEmpty()) {
+            allChartNodes
+        } else {
+            allChartNodes.filterNot { node -> hasCollapsedAncestor(node.id, collapsedNodeIds) }
+        }
+    }
+
+    // Search & sort state for active folder view.
+    var videoQuery by remember(currentSource?.storageKey) { mutableStateOf("") }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val sortedItems = remember(items, progressMap, sortOrder) {
+        when (sortOrder) {
+            VideoSortOrder.NAME -> items
+            VideoSortOrder.DURATION -> items.sortedWith(
+                compareByDescending<VideoItem> { item ->
+                    item.durationMs.takeIf { it > 0L } ?: (progressMap[item.uri]?.durationMs ?: 0L)
+                }.thenComparator { a, b -> compareNatural(a.displayName, b.displayName) }
+            )
+            VideoSortOrder.SIZE -> items.sortedWith(
+                compareByDescending<VideoItem> { it.sizeBytes }
+                    .thenComparator { a, b -> compareNatural(a.displayName, b.displayName) }
+            )
+            VideoSortOrder.UNWATCHED -> items.sortedWith(
+                compareBy<VideoItem> { progressMap[it.uri]?.watched == true }
+                    .thenComparator { a, b -> compareNatural(a.displayName, b.displayName) }
+            )
+        }
+    }
+    val displayedItems = remember(sortedItems, videoQuery) {
+        val q = videoQuery.trim()
+        if (q.isEmpty()) sortedItems
+        else sortedItems.filter { it.displayName.contains(q, ignoreCase = true) }
+    }
+
+    // Determine best "Continue" target for the current folder.
+    val continueTarget = remember(sortedItems, progressMap, lastPlayedUri) {
+        if (sortedItems.isEmpty()) return@remember null
+        if (lastPlayedUri != null) {
+            val idx = sortedItems.indexOfFirst { it.uri == lastPlayedUri }
+            if (idx >= 0) {
+                val p = progressMap[lastPlayedUri]
+                if (p == null || !p.watched || p.positionMs > ResumeStore.RESUME_THRESHOLD_MS) {
+                    return@remember sortedItems[idx]
+                }
+                // Last played was just finished — continue with the next unwatched video if any.
+                val nextUnwatched = sortedItems.drop(idx + 1).firstOrNull {
+                    progressMap[it.uri]?.watched != true
+                }
+                if (nextUnwatched != null) return@remember nextUnwatched
+            }
+        }
+        sortedItems.firstOrNull {
+            (progressMap[it.uri]?.positionMs ?: 0L) > ResumeStore.RESUME_THRESHOLD_MS
+        } ?: if (sortedItems.any { progressMap[it.uri]?.watched == true }) {
+            sortedItems.firstOrNull { progressMap[it.uri]?.watched != true }
+        } else {
+            null
+        }
+    }
+
+    val watchedCount = remember(items, progressMap) {
+        items.count { progressMap[it.uri]?.watched == true }
+    }
 
     val title = when {
         inScanMode && (hasScanned || isScanning) -> "Playable folders"
@@ -108,7 +207,22 @@ fun PickerScreen(
         inScanMode -> "Downloads, Movies & Documents"
         permissionLost -> "Folder access lost"
         isLoading -> "Scanning folder..."
+        watchedCount > 0 ->
+            "${items.size} video${if (items.size == 1) "" else "s"} · $watchedCount watched"
         else -> "${items.size} video${if (items.size == 1) "" else "s"}"
+    }
+
+    val videoListState = rememberLazyListState()
+    var lastAutoScrolledSource by remember { mutableStateOf<Uri?>(null) }
+    LaunchedEffect(currentSource?.storageKey, sortedItems.size, continueTarget?.uri) {
+        val key = currentSource?.storageKey
+        if (!inScanMode && key != null && key != lastAutoScrolledSource && sortedItems.isNotEmpty()) {
+            val targetIdx = continueTarget?.let { t -> sortedItems.indexOfFirst { it.uri == t.uri } } ?: -1
+            if (targetIdx > 0) {
+                videoListState.scrollToItem(targetIdx)
+            }
+            lastAutoScrolledSource = key
+        }
     }
 
     Scaffold(
@@ -183,7 +297,6 @@ fun PickerScreen(
                     }
                 }
                 inScanMode && !hasScanned -> {
-                    // Initial start screen: scan media folders or pick manually.
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -249,26 +362,54 @@ fun PickerScreen(
                     }
                 }
                 inScanMode -> {
-                    val totalVideos = scannedFolders.sumOf { it.videoCount }
-                    val totalDurationMs = scannedFolders.sumOf { it.totalDurationMs }
+                    val totalVideos = filteredScannedFolders.sumOf { it.videoCount }
+                    val totalDurationMs = filteredScannedFolders.sumOf { it.totalDurationMs }
                     val avgDurationMs = if (totalVideos > 0) totalDurationMs / totalVideos else 0L
 
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp)
-                    ) {
-                        item(key = "org_chart_root") {
-                            OrgChartRootHeader(
-                                folderCount = scannedFolders.size,
-                                totalVideos = totalVideos,
-                                totalDurationMs = totalDurationMs,
-                                averageDurationMs = avgDurationMs
+                    if (scannedFolders.size >= 4 || folderQuery.isNotEmpty()) {
+                        MetroFilterBar(
+                            query = folderQuery,
+                            placeholder = "Filter folders...",
+                            onQueryChange = { folderQuery = it },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                        )
+                    }
+
+                    if (filteredScannedFolders.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "No folders match \"$folderQuery\".",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        items(chartNodes, key = { it.id }) { node ->
-                            OrgChartNodeRow(
-                                node = node,
-                                onSelectFolder = onSelectScannedFolder
-                            )
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp)
+                        ) {
+                            item(key = "org_chart_root") {
+                                OrgChartRootHeader(
+                                    folderCount = filteredScannedFolders.size,
+                                    totalVideos = totalVideos,
+                                    totalDurationMs = totalDurationMs,
+                                    averageDurationMs = avgDurationMs
+                                )
+                            }
+                            items(visibleChartNodes, key = { it.id }) { node ->
+                                val isCollapsed = node.id in collapsedNodeIds && folderQuery.isBlank()
+                                OrgChartNodeRow(
+                                    node = node,
+                                    isCollapsed = isCollapsed,
+                                    onToggleCollapse = {
+                                        collapsedNodeIds = if (node.id in collapsedNodeIds) {
+                                            collapsedNodeIds - node.id
+                                        } else {
+                                            collapsedNodeIds + node.id
+                                        }
+                                    },
+                                    onSelectFolder = onSelectScannedFolder
+                                )
+                            }
                         }
                     }
                 }
@@ -312,33 +453,230 @@ fun PickerScreen(
                     }
                 }
                 else -> {
+                    // Playback controls bar: Repeat, Shuffle, Sort on left; Play all / Continue on right.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Button(onClick = onPlayAll) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        IconButton(
+                            onClick = onToggleRepeat,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
+                            Icon(
+                                imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) {
+                                    AppIcons.RepeatOne
+                                } else {
+                                    AppIcons.Repeat
+                                },
+                                contentDescription = when (repeatMode) {
+                                    Player.REPEAT_MODE_ALL -> "Repeat all"
+                                    Player.REPEAT_MODE_ONE -> "Repeat one"
+                                    else -> "Repeat off"
+                                },
+                                tint = if (repeatActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onToggleShuffle,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Shuffle,
+                                contentDescription = if (shuffleEnabled) "Shuffle on" else "Shuffle off",
+                                tint = if (shuffleEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        Box {
+                            IconButton(
+                                onClick = { sortMenuExpanded = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Sort,
+                                    contentDescription = "Sort: ${sortOrder.label}",
+                                    tint = if (sortOrder != VideoSortOrder.NAME) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                VideoSortOrder.entries.forEach { order ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (order == sortOrder) "${order.label} ✓" else order.label,
+                                                fontWeight = if (order == sortOrder) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            onSortOrderChange(order)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        if (continueTarget != null) {
+                            OutlinedButton(
+                                onClick = { onPlayAll(sortedItems) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("Play all")
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Play all")
+                            Button(
+                                onClick = { onPlayVideo(continueTarget, sortedItems) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Continue")
+                            }
+                        } else {
+                            Button(
+                                onClick = { onPlayAll(sortedItems) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Play all")
+                            }
                         }
                     }
+
+                    if (items.size >= 4 || videoQuery.isNotEmpty()) {
+                        MetroFilterBar(
+                            query = videoQuery,
+                            placeholder = "Filter videos...",
+                            onQueryChange = { videoQuery = it },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                        )
+                    }
+
                     HorizontalDivider()
-                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                        itemsIndexed(items, key = { _, item -> item.uri.toString() }) { index, item ->
-                            VideoRow(
-                                index = index + 1,
-                                item = item,
-                                resumeMs = resumePositions[item.uri] ?: 0L,
-                                onClick = { onPlayIndex(index) }
+
+                    if (displayedItems.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "No videos match \"$videoQuery\".",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            HorizontalDivider()
+                        }
+                    } else {
+                        LazyColumn(
+                            state = videoListState,
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            itemsIndexed(displayedItems, key = { _, item -> item.uri.toString() }) { index, item ->
+                                val progress = progressMap[item.uri] ?: VideoProgress()
+                                VideoRow(
+                                    index = index + 1,
+                                    item = item,
+                                    progress = progress,
+                                    isLastPlayed = item.uri == lastPlayedUri,
+                                    onClick = { onPlayVideo(item, displayedItems) }
+                                )
+                                HorizontalDivider()
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+private fun hasCollapsedAncestor(nodeId: String, collapsedIds: Set<String>): Boolean {
+    var slash = nodeId.indexOf('/')
+    while (slash > 0) {
+        if (nodeId.substring(0, slash) in collapsedIds) return true
+        slash = nodeId.indexOf('/', slash + 1)
+    }
+    return false
+}
+
+@Composable
+private fun MetroFilterBar(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline)
+            .padding(horizontal = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Clear filter",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable { onQueryChange("") }
+            )
         }
     }
 }
@@ -384,7 +722,6 @@ private fun OrgChartRootHeader(
                 )
             }
         }
-        // Trunk stem connecting root card down into top-level folders (Downloads, Movies, Documents).
         Canvas(
             modifier = Modifier
                 .width(24.dp)
@@ -404,12 +741,15 @@ private fun OrgChartRootHeader(
 @Composable
 private fun OrgChartNodeRow(
     node: FolderChartNode,
+    isCollapsed: Boolean,
+    onToggleCollapse: () -> Unit,
     onSelectFolder: (ScannedFolder) -> Unit,
 ) {
     val playable = node.directFolder != null
     val visualDepth = node.depth.coerceAtMost(5)
     val stepWidthDp = 20.dp
     val gutterWidth = 24.dp + stepWidthDp * visualDepth
+    val showChildStem = node.hasChildren && !isCollapsed
 
     val trunkColor = MaterialTheme.colorScheme.outline
     val branchColor = if (playable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
@@ -421,7 +761,6 @@ private fun OrgChartNodeRow(
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
     ) {
-        // Organizational flow chart connectors (vertical trunks + elbow branch into node box).
         Canvas(
             modifier = Modifier
                 .width(gutterWidth)
@@ -432,7 +771,6 @@ private fun OrgChartNodeRow(
             val baseX = 12.dp.toPx()
             val midY = size.height / 2f
 
-            // Ancestor vertical trunks for sibling branches continuing below.
             for (d in 0 until visualDepth) {
                 if (node.ancestorHasNextSibling.getOrNull(d) == true) {
                     val x = baseX + d * stepPx
@@ -445,7 +783,6 @@ private fun OrgChartNodeRow(
                 }
             }
 
-            // Current node's vertical + horizontal elbow into the card.
             val currentX = baseX + visualDepth * stepPx
             drawLine(
                 color = trunkColor,
@@ -461,19 +798,18 @@ private fun OrgChartNodeRow(
             )
         }
 
-        // Folder node card (+ seamless downward stem when this folder has subfolders).
         Column(modifier = Modifier.weight(1f)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 5.dp, bottom = if (node.hasChildren) 0.dp else 5.dp)
+                    .padding(top = 5.dp, bottom = if (showChildStem) 0.dp else 5.dp)
                     .background(cardBg)
                     .border(1.dp, cardBorder)
                     .then(
-                        if (node.directFolder != null) {
-                            Modifier.clickable { onSelectFolder(node.directFolder) }
-                        } else {
-                            Modifier
+                        when {
+                            node.directFolder != null -> Modifier.clickable { onSelectFolder(node.directFolder) }
+                            node.hasChildren -> Modifier.clickable { onToggleCollapse() }
+                            else -> Modifier
                         }
                     )
             ) {
@@ -482,7 +818,6 @@ private fun OrgChartNodeRow(
                         .fillMaxWidth()
                         .height(IntrinsicSize.Min)
                 ) {
-                    // Solid Metro accent bar marks directly playable folder nodes.
                     if (playable) {
                         Box(
                             modifier = Modifier
@@ -524,8 +859,23 @@ private fun OrgChartNodeRow(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (node.hasChildren) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clickable { onToggleCollapse() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCollapsed) AppIcons.ChevronRight else AppIcons.ExpandMore,
+                                        contentDescription = if (isCollapsed) "Expand subfolders" else "Collapse subfolders",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             if (playable) {
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
                                     imageVector = Icons.Filled.PlayArrow,
                                     contentDescription = "Open folder",
@@ -543,8 +893,7 @@ private fun OrgChartNodeRow(
                     }
                 }
             }
-            if (node.hasChildren) {
-                // Connects flush from this folder card down into its child branches.
+            if (showChildStem) {
                 Canvas(
                     modifier = Modifier
                         .width(16.dp)
@@ -599,42 +948,127 @@ private fun formatChartDuration(ms: Long): String =
 private fun VideoRow(
     index: Int,
     item: VideoItem,
-    resumeMs: Long,
+    progress: VideoProgress,
+    isLastPlayed: Boolean,
     onClick: () -> Unit
 ) {
-    Row(
+    val durationMs = item.durationMs.takeIf { it > 0L } ?: progress.durationMs
+    val hasResume = progress.positionMs > ResumeStore.RESUME_THRESHOLD_MS
+    val progressFraction = if (hasResume && durationMs > 0L) {
+        (progress.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0.02f, 1f)
+    } else {
+        0f
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = String.format(Locale.US, "%02d", index),
-            style = MaterialTheme.typography.labelLarge,
+        Row(
             modifier = Modifier
-                .widthIn(min = 36.dp)
-                .padding(end = 12.dp),
-            color = MaterialTheme.colorScheme.primary
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isLastPlayed) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        start = if (isLastPlayed) 13.dp else 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = 12.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    item.sizeBytes.toHumanSize(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    text = String.format(Locale.US, "%02d", index),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .widthIn(min = 36.dp)
+                        .padding(end = 12.dp),
+                    color = if (progress.watched) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                 )
-                if (resumeMs > ResumeStore.RESUME_THRESHOLD_MS) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Resume ${formatMs(resumeMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        text = item.displayName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (progress.watched) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (durationMs > 0L) {
+                            Text(
+                                text = formatMs(durationMs),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                            )
+                        }
+                        Text(
+                            text = item.sizeBytes.toHumanSize(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        if (hasResume) {
+                            Text(
+                                text = "Resume ${formatMs(progress.positionMs)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        if (item.subtitleUri != null) {
+                            Text(
+                                text = "CC",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (progress.watched) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = "Watched",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+        }
+        if (progressFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.secondary)
+                )
             }
         }
     }

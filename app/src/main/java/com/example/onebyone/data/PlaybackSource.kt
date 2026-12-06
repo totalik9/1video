@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MimeTypes
 import java.util.Locale
 
 sealed interface VideoListResult {
@@ -34,6 +35,7 @@ data class ScannedFolder(
  */
 data class FolderChartNode(
     val id: String,
+    val parentId: String?,
     val name: String,
     val depth: Int,
     val directFolder: ScannedFolder?,
@@ -90,7 +92,8 @@ sealed interface PlaybackSource {
             )
 
             return try {
-                val out = mutableListOf<VideoItem>()
+                val rawVideos = mutableListOf<VideoItem>()
+                val subtitles = hashMapOf<String, Pair<Uri, String>>()
                 val cursor = ctx.contentResolver.query(childrenUri, projection, null, null, null)
                     ?: return VideoListResult.AccessLost
                 cursor.use { c ->
@@ -105,15 +108,33 @@ sealed interface PlaybackSource {
                         val name = c.getString(nameIdx) ?: continue
                         val mime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+
+                        val subMime = subtitleMimeForName(name)
+                        if (subMime != null) {
+                            val stem = fileStemKey(name)
+                            if (stem.isNotEmpty() && stem !in subtitles) {
+                                subtitles[stem] = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId) to subMime
+                            }
+                            continue
+                        }
+
                         if (mime?.startsWith("audio/") == true) continue
                         if (mime?.startsWith("video/") != true && !isPlayableVideo(name)) continue
 
                         val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
-                        out += VideoItem(
+                        rawVideos += VideoItem(
                             uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId),
                             displayName = name,
                             sizeBytes = size
                         )
+                    }
+                }
+                val out = rawVideos.map { item ->
+                    val sub = subtitles[fileStemKey(item.displayName)]
+                    if (sub != null) {
+                        item.copy(subtitleUri = sub.first, subtitleMimeType = sub.second)
+                    } else {
+                        item
                     }
                 }
                 VideoListResult.Success(out.sortedWith(VideoNameComparator))
@@ -165,7 +186,9 @@ sealed interface PlaybackSource {
                 MediaStore.Video.Media.DISPLAY_NAME,
                 MediaStore.Video.Media.MIME_TYPE,
                 MediaStore.Video.Media.SIZE,
+                MediaStore.Video.Media.DURATION,
             )
+            val subtitles = findMediaStoreSubtitles(ctx, relativePath)
             return try {
                 val out = mutableListOf<VideoItem>()
                 ctx.contentResolver.query(
@@ -179,6 +202,7 @@ sealed interface PlaybackSource {
                     val nameIdx = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
                     val mimeIdx = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
                     val sizeIdx = c.getColumnIndex(MediaStore.Video.Media.SIZE)
+                    val durIdx = c.getColumnIndex(MediaStore.Video.Media.DURATION)
                     if (idIdx < 0 || nameIdx < 0) return VideoListResult.AccessLost
 
                     while (c.moveToNext()) {
@@ -188,13 +212,22 @@ sealed interface PlaybackSource {
                         if (mime?.startsWith("audio/") == true) continue
                         if (mime?.startsWith("video/") != true && !isPlayableVideo(name)) continue
                         val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                        val duration = if (durIdx >= 0 && !c.isNull(durIdx)) {
+                            c.getLong(durIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val sub = subtitles[fileStemKey(name)]
                         out += VideoItem(
                             uri = ContentUris.withAppendedId(
                                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                                 id
                             ),
                             displayName = name,
-                            sizeBytes = size
+                            sizeBytes = size,
+                            durationMs = duration,
+                            subtitleUri = sub?.first,
+                            subtitleMimeType = sub?.second
                         )
                     }
                 } ?: return VideoListResult.AccessLost
@@ -209,8 +242,56 @@ sealed interface PlaybackSource {
 data class VideoItem(
     val uri: Uri,
     val displayName: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val durationMs: Long = 0L,
+    val subtitleUri: Uri? = null,
+    val subtitleMimeType: String? = null,
 )
+
+private fun findMediaStoreSubtitles(ctx: Context, relativePath: String): Map<String, Pair<Uri, String>> {
+    val out = hashMapOf<String, Pair<Uri, String>>()
+    runCatching {
+        val filesUri = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+        )
+        ctx.contentResolver.query(
+            filesUri,
+            projection,
+            "${MediaStore.Files.FileColumns.RELATIVE_PATH} = ?",
+            arrayOf(relativePath),
+            null
+        )?.use { c ->
+            val idIdx = c.getColumnIndex(MediaStore.Files.FileColumns._ID)
+            val nameIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            if (idIdx < 0 || nameIdx < 0) return@use
+            while (c.moveToNext()) {
+                val name = c.getString(nameIdx) ?: continue
+                val subMime = subtitleMimeForName(name) ?: continue
+                val stem = fileStemKey(name)
+                if (stem.isNotEmpty() && stem !in out) {
+                    val id = c.getLong(idIdx)
+                    out[stem] = ContentUris.withAppendedId(filesUri, id) to subMime
+                }
+            }
+        }
+    }
+    return out
+}
+
+private fun subtitleMimeForName(name: String): String? {
+    val dot = name.lastIndexOf('.')
+    if (dot < 0) return null
+    return when (name.substring(dot + 1).lowercase(Locale.ROOT)) {
+        "srt" -> MimeTypes.APPLICATION_SUBRIP
+        "vtt" -> MimeTypes.TEXT_VTT
+        else -> null
+    }
+}
+
+private fun fileStemKey(name: String): String =
+    name.substringBeforeLast('.', name).trim().lowercase(Locale.ROOT)
 
 private val SCANNED_MEDIA_ROOTS = setOf("download", "downloads", "movies", "documents")
 
@@ -362,6 +443,7 @@ fun buildFolderOrgChart(folders: List<ScannedFolder>): List<FolderChartNode> {
             val totalDur = direct?.totalDurationMs ?: child.subtreeDurationMs()
             flattened += FolderChartNode(
                 id = child.id,
+                parentId = parent.id.takeIf { it.isNotEmpty() },
                 name = child.name,
                 depth = depth,
                 directFolder = direct,

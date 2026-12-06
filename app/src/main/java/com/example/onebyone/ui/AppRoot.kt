@@ -1,16 +1,15 @@
 package com.example.onebyone.ui
 
 import android.Manifest
-import android.app.Activity
-import android.content.pm.ActivityInfo
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -20,8 +19,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -33,6 +34,7 @@ import com.example.onebyone.data.ScannedFolder
 import com.example.onebyone.data.ScannedFoldersStore
 import com.example.onebyone.data.VideoItem
 import com.example.onebyone.data.VideoListResult
+import com.example.onebyone.data.VideoProgress
 import com.example.onebyone.data.hasVideoReadPermission
 import com.example.onebyone.data.scanMediaFolders
 import com.example.onebyone.ui.screen.PickerScreen
@@ -47,7 +49,11 @@ object Routes {
 }
 
 @Composable
-fun AppRoot() {
+fun AppRoot(
+    incomingVideoUri: Uri? = null,
+    onConsumeIncomingVideo: () -> Unit = {},
+    openPlayerTick: Int = 0,
+) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val controller = LocalMediaController.current
@@ -59,10 +65,19 @@ fun AppRoot() {
     var source by remember { mutableStateOf(prefs.savedSource()) }
     var folderName by remember { mutableStateOf(prefs.savedFolderName()) }
     var items by remember { mutableStateOf(emptyList<VideoItem>()) }
-    var resumePositions by remember { mutableStateOf<Map<Uri, Long>>(emptyMap()) }
+    var progressMap by remember { mutableStateOf<Map<Uri, VideoProgress>>(emptyMap()) }
+    var lastPlayedUri by remember { mutableStateOf<Uri?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var permissionLost by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
+
+    // Playback & list preferences persisted via PrefsStore.
+    var sortOrder by remember { mutableStateOf(prefs.sortOrder) }
+    var repeatMode by remember { mutableIntStateOf(prefs.repeatMode) }
+    var shuffleEnabled by remember { mutableStateOf(prefs.shuffleEnabled) }
+
+    // Folder key passed to PlayerScreen (null when playing a one-off ACTION_VIEW URI).
+    var activePlayerFolderKey by remember { mutableStateOf<Uri?>(source?.storageKey) }
 
     // MediaStore folder scan state (Downloads, Movies, Documents), cached in filesDir.
     var showingScanView by remember { mutableStateOf(false) }
@@ -70,6 +85,12 @@ fun AppRoot() {
     var hasScanned by remember { mutableStateOf(false) }
     var scanPermissionDenied by remember { mutableStateOf(false) }
     var scannedFolders by remember { mutableStateOf(emptyList<ScannedFolder>()) }
+
+    // Sync repeat & shuffle modes to the bound MediaController.
+    LaunchedEffect(controller, repeatMode, shuffleEnabled) {
+        controller?.repeatMode = repeatMode
+        controller?.shuffleModeEnabled = shuffleEnabled
+    }
 
     // Load previously cached org-chart scan data from the app folder on startup.
     LaunchedEffect(Unit) {
@@ -82,6 +103,41 @@ fun AppRoot() {
 
     val backStackEntry by nav.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    // Handle external "Open with 1video" (ACTION_VIEW video/*) intents.
+    LaunchedEffect(controller, incomingVideoUri) {
+        val c = controller ?: return@LaunchedEffect
+        val uri = incomingVideoUri ?: return@LaunchedEffect
+        val title = withContext(Dispatchers.IO) { resolveDisplayName(context, uri) }
+        val mediaItem = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title.substringBeforeLast('.'))
+                    .build()
+            )
+            .build()
+        activePlayerFolderKey = null
+        c.repeatMode = repeatMode
+        c.shuffleModeEnabled = false
+        c.setPlaybackSpeed(prefs.playbackSpeed)
+        c.setMediaItems(listOf(mediaItem), 0, 0L)
+        c.prepare()
+        c.playWhenReady = true
+        onConsumeIncomingVideo()
+        nav.navigate(Routes.PLAYER) { launchSingleTop = true }
+    }
+
+    // Return directly to the player when tapping the media notification or reopening
+    // MainActivity while playback is already running in PlaybackService.
+    LaunchedEffect(controller, openPlayerTick) {
+        val c = controller ?: return@LaunchedEffect
+        val shouldResumePlayer = (openPlayerTick > 0 && c.mediaItemCount > 0) ||
+            (c.isPlaying && c.mediaItemCount > 0)
+        if (shouldResumePlayer && incomingVideoUri == null && nav.currentDestination?.route != Routes.PLAYER) {
+            nav.navigate(Routes.PLAYER) { launchSingleTop = true }
+        }
+    }
 
     fun runFolderScan() {
         scanPermissionDenied = false
@@ -134,7 +190,8 @@ fun AppRoot() {
         val currentSource = source
         if (currentSource == null) {
             items = emptyList()
-            resumePositions = emptyMap()
+            progressMap = emptyMap()
+            lastPlayedUri = null
             permissionLost = false
             isLoading = false
             return@LaunchedEffect
@@ -147,16 +204,24 @@ fun AppRoot() {
             is VideoListResult.Success -> {
                 permissionLost = false
                 items = result.items
-                resumePositions = withContext(Dispatchers.IO) {
-                    result.items.associate { item ->
-                        item.uri to resumeStore.savedPositionMs(currentSource.storageKey, item.uri)
+                val (loadedProgress, loadedLast) = withContext(Dispatchers.IO) {
+                    val map = result.items.associate { item ->
+                        item.uri to resumeStore.progressFor(
+                            currentSource.storageKey,
+                            item.uri,
+                            fallbackDurationMs = item.durationMs
+                        )
                     }
+                    map to resumeStore.lastPlayedUri(currentSource.storageKey)
                 }
+                progressMap = loadedProgress
+                lastPlayedUri = loadedLast
             }
             VideoListResult.AccessLost -> {
                 permissionLost = true
                 items = emptyList()
-                resumePositions = emptyMap()
+                progressMap = emptyMap()
+                lastPlayedUri = null
             }
         }
         isLoading = false
@@ -197,28 +262,44 @@ fun AppRoot() {
         }
     }
 
-    fun startPlayback(startIndex: Int) {
+    fun startPlayback(targetItem: VideoItem?, playlist: List<VideoItem>) {
         val c = controller ?: return
         val currentSource = source ?: return
-        if (items.isEmpty() || startIndex !in items.indices) return
+        if (playlist.isEmpty()) return
+        val startIndex = if (targetItem == null) {
+            0
+        } else {
+            playlist.indexOfFirst { it.uri == targetItem.uri }.coerceAtLeast(0)
+        }
 
-        val mediaItems = items.map { item ->
-            MediaItem.Builder()
+        val mediaItems = playlist.map { item ->
+            val builder = MediaItem.Builder()
                 .setUri(item.uri)
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(item.displayName.substringBeforeLast('.'))
                         .build()
                 )
-                .build()
+            if (item.subtitleUri != null && item.subtitleMimeType != null) {
+                val subConfig = MediaItem.SubtitleConfiguration.Builder(item.subtitleUri)
+                    .setMimeType(item.subtitleMimeType)
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                builder.setSubtitleConfigurations(listOf(subConfig))
+            }
+            builder.build()
         }
-        val savedPos = resumeStore.savedPositionMs(currentSource.storageKey, items[startIndex].uri)
+        val savedPos = resumeStore.savedPositionMs(currentSource.storageKey, playlist[startIndex].uri)
+        activePlayerFolderKey = currentSource.storageKey
+        c.repeatMode = repeatMode
+        c.shuffleModeEnabled = shuffleEnabled
+        c.setPlaybackSpeed(prefs.playbackSpeed)
         c.setMediaItems(mediaItems, startIndex, 0L)
         c.prepare()
         // If this video has a saved resume point, hold playback so the user sees
         // the Resume / Start over prompt without the video playing underneath it.
         c.playWhenReady = savedPos <= ResumeStore.RESUME_THRESHOLD_MS
-        nav.navigate(Routes.PLAYER)
+        nav.navigate(Routes.PLAYER) { launchSingleTop = true }
     }
 
     NavHost(navController = nav, startDestination = Routes.PICKER) {
@@ -230,7 +311,8 @@ fun AppRoot() {
 
             PickerScreen(
                 items = items,
-                resumePositions = resumePositions,
+                progressMap = progressMap,
+                lastPlayedUri = lastPlayedUri,
                 currentSource = source,
                 savedFolderName = folderName,
                 isLoading = isLoading,
@@ -240,6 +322,27 @@ fun AppRoot() {
                 hasScanned = hasScanned,
                 scanPermissionDenied = scanPermissionDenied,
                 scannedFolders = scannedFolders,
+                sortOrder = sortOrder,
+                repeatMode = repeatMode,
+                shuffleEnabled = shuffleEnabled,
+                onSortOrderChange = { next ->
+                    sortOrder = next
+                    prefs.sortOrder = next
+                },
+                onToggleRepeat = {
+                    val next = when (repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                    repeatMode = next
+                    prefs.repeatMode = next
+                },
+                onToggleShuffle = {
+                    val next = !shuffleEnabled
+                    shuffleEnabled = next
+                    prefs.shuffleEnabled = next
+                },
                 onOpenScanView = {
                     showingScanView = true
                     if (!hasScanned) triggerScanFolders()
@@ -265,25 +368,32 @@ fun AppRoot() {
                         refreshTick++
                     }
                 },
-                onPlayIndex = { index -> startPlayback(index) },
-                onPlayAll = { startPlayback(0) }
+                onPlayVideo = { item, playlist -> startPlayback(item, playlist) },
+                onPlayAll = { playlist -> startPlayback(null, playlist) }
             )
         }
 
         composable(Routes.PLAYER) {
-            // Lock to landscape while the player is visible so the video gets the
-            // full panel and isn't letterboxed into a portrait window.
-            val activity = context as? Activity
-            DisposableEffect(Unit) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                onDispose {
-                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                }
-            }
             PlayerScreen(
                 onBack = { nav.popBackStack() },
-                folderTreeUri = source?.storageKey
+                folderTreeUri = activePlayerFolderKey
             )
         }
     }
+}
+
+private fun resolveDisplayName(ctx: Context, uri: Uri): String {
+    runCatching {
+        ctx.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val name = c.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Video" } ?: "Video"
 }
