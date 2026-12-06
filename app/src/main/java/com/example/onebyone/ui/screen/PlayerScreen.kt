@@ -100,16 +100,17 @@ fun PlayerScreen(
     // Sync custom overlays with Media3's built-in controller visibility.
     var controllerVisible by remember { mutableStateOf(false) }
 
-    // Show the top MM:SS / MM:SS readout on start/pause, then hide it
-    // 7 seconds after the video starts playing.
-    var showTimeOverlay by remember { mutableStateOf(true) }
+    // Show the top MM:SS / MM:SS readout and bottom-left quick-pause button on
+    // playback start, then hide them 7 seconds after the video starts playing
+    // (the time readout reappears on pause).
+    var showAutoHideOverlays by remember { mutableStateOf(true) }
     LaunchedEffect(isPlaying, currentVideoUri) {
         if (isPlaying) {
-            showTimeOverlay = true
-            delay(7_000L)
-            showTimeOverlay = false
+            showAutoHideOverlays = true
+            delay(OVERLAY_AUTO_HIDE_MS)
+            showAutoHideOverlays = false
         } else {
-            showTimeOverlay = true
+            showAutoHideOverlays = true
         }
     }
 
@@ -120,7 +121,7 @@ fun PlayerScreen(
     LaunchedEffect(isPlaying, currentVideoUri, fillToggleInteractionTick) {
         if (isPlaying) {
             showFillToggle = true
-            delay(7_000L)
+            delay(OVERLAY_AUTO_HIDE_MS)
             showFillToggle = false
         } else {
             showFillToggle = true
@@ -352,7 +353,7 @@ fun PlayerScreen(
         )
 
         // Top MM:SS / MM:SS readout — hides 7 seconds after playback starts.
-        if (showTimeOverlay || showResumePrompt) {
+        if (showAutoHideOverlays || showResumePrompt) {
             Text(
                 text = "${formatMs(positionMs)} / ${formatMs(durationMs)}",
                 color = Color.White,
@@ -407,9 +408,9 @@ fun PlayerScreen(
             }
         }
 
-        // Bottom-left quick pause button (only when playing with Media3 controls hidden,
-        // so it never overlaps the seek bar).
-        if (isPlaying && !controllerVisible && !showResumePrompt) {
+        // Bottom-left quick pause button — hides 7 seconds after playback starts
+        // (and stays hidden while Media3 controls are visible so it never overlaps the seek bar).
+        if (isPlaying && showAutoHideOverlays && !controllerVisible && !showResumePrompt) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -461,6 +462,8 @@ fun PlayerScreen(
         }
     }
 }
+
+private const val OVERLAY_AUTO_HIDE_MS = 7_000L
 
 private fun Player?.shouldKeepScreenOn(): Boolean {
     if (this == null) return false
